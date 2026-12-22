@@ -1,7 +1,7 @@
 # ⚡ Preconfirmations
 
-BAM Preconfirmations are a stream of the transactions a BAM-connected leader has
-**committed to executing**, published before those transactions are shredded and
+BAM Preconfirmations are a stream of the transactions a BAM Node has
+**dispatched to the current leader** to execute, published before those transactions are shredded and
 propagated across the network. Subscribers see what the slot is building on further
 upstream than any shred-based feed. Early testing with distribution partners measured a
 **p50 advantage of 5–10 ms** over their existing shred streams.
@@ -10,8 +10,9 @@ upstream than any shred-based feed. Early testing with distribution partners mea
 
 ## What a preconfirmation is, and is not
 
-- **A commitment, not a prediction.** A transaction appears only after the leader has
-  committed to executing the batch that contains it.
+- **Scheduled work, not a guess.** A transaction appears only after BAM has scheduled it
+  and dispatched it to the leader.
+- **Not a commitment from the leader.** Dispatched work can still miss the slot.
 - **Not finality.** The leader can still skip its slot, or the block can land on a fork.
 - **BAM leaders only.** Non-BAM leaders, and BAM validators that have opted out, produce
   no preconfirmations.
@@ -27,8 +28,8 @@ support. You do not need an account with Jito.
 ## Learn more
 
 - [Preconfirmations for searchers](https://bam.dev/docs/bam/preconfirmations/searchers/):
-  what each update contains, and the wire format
+  what each update contains, and how to get access
+- [Direct stream](https://bam.dev/docs/bam/preconfirmations/direct-stream/): the gRPC
+  service, authentication and message format
 - [Preconfirmations for validators](https://bam.dev/docs/bam/preconfirmations/validators/):
   how BAM validators earn from the stream
-- [`preconf/preconf.proto`](https://github.com/jito-foundation/bam-plugins/blob/master/preconf/preconf.proto):
-  the gRPC service definition

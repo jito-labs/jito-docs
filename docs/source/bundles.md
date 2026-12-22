@@ -11,9 +11,15 @@ There are two ways to send a bundle:
 | Path | Straight to a BAM Node | Through the Block Engine |
 | Leaders served | BAM leaders only | BAM and non-BAM leaders |
 | Access | Allowlisted; separate DBI credentials | Authorized Block Engine key, or none |
-| To BAM leaders | Direct | Authorized key: forwarded, no BE auction |
-| Without a key | Not available | 1 request/s per IP; BE auction first |
+| To BAM leaders | Direct | Authorized key: sent straight to the [paired regional BAM Node(s)](https://bam.dev/docs/bam/scheduling/#block-engine-regions) |
+| Without a key | Not available | 1 request/s per IP per region; Block Engine processing first |
 | Docs | This page and [bam.dev](https://bam.dev/docs/bam/dbi/) | [Block Engine bundles](#be-sendbundle-api) |
+
+**Using a Block Engine key?** Submit to the Block Engine region paired with the upcoming
+BAM leader's region for the fastest path
+([region table](https://bam.dev/docs/bam/scheduling/#block-engine-regions)). Otherwise the
+bundle goes through Block Engine processing first, which adds latency, and tips under
+0.01 SOL also compete there before being forwarded.
 
 ## Direct Bundle Ingest (DBI)
 
@@ -24,9 +30,9 @@ JSON-RPC or QUIC, removing the Block Engine hop for the shortest path to BAM lea
 
 :::{figure} ../images/dbi-flow.svg
 :class: diagram
-:alt: Bundle flow. With DBI, a searcher sends a bundle over JSON-RPC or QUIC straight to a BAM Node. With an authorized Block Engine key, the Block Engine forwards the bundle to the upcoming BAM leader's BAM Node, skipping the Block Engine auction. Without a Block Engine key, sends are limited to 1 request per second and the bundle goes through the Block Engine auction first; winners go to the BAM Node if the leader is BAM, or to the leader itself if not. The BAM Node verifies signatures, simulates, and runs its auction before sending the winning bundle to the BAM leader as one atomic batch.
+:alt: Bundle flow. With DBI, a searcher sends a bundle over JSON-RPC or QUIC straight to a BAM Node. With an authorized Block Engine key, the Block Engine sends the bundle straight to the paired regional BAM Nodes. Bundles for BAM leaders in other regions go through Block Engine processing first, and tips under 0.01 SOL also compete there before being forwarded. Without a Block Engine key, sends are limited to 1 request per second and the bundle goes through the Block Engine auction first; winners go to the BAM Node if the leader is BAM, or to the leader itself if not. The BAM Node verifies signatures, simulates, and runs its auction before sending the winning bundle to the BAM leader as one atomic batch.
 
-How a bundle reaches the leader: directly with DBI, forwarded by the Block Engine with an authorized key, or through the Block Engine auction without one.
+How a bundle reaches the leader: directly with DBI, sent straight to the paired regional BAM Nodes with an authorized Block Engine key, or after Block Engine processing.
 :::
 
 ### What happens to a DBI bundle
