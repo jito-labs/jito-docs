@@ -34,7 +34,8 @@ enrollment config at `/api/v1/mpp/config`.
 - [How it works](https://bam.dev/docs/bam/maker-plugin/how-it-works/): scheduling,
   validation rules and coalescing
 - [Getting started](https://bam.dev/docs/bam/maker-plugin/getting-started/): enrollment,
-  endpoints and regions
+  transaction format and BAM Node endpoints
+- [Multi-market updates](https://bam.dev/docs/bam/maker-plugin/multi-market-updates/)
+- [Debugging](https://bam.dev/docs/bam/maker-plugin/debugging/): look up what happened to a
+  transaction
 - [FAQs](https://bam.dev/docs/bam/maker-plugin/faqs/)
-- [jito-foundation/bam-plugins](https://github.com/jito-foundation/bam-plugins/tree/master/maker-priority):
-  onboarding resources and PTPU endpoints
