@@ -80,7 +80,7 @@ This method acts as a direct proxy to the Solana sendTransaction RPC method, but
 
 Please note that Jito enforces a minimum tip of 1000 lamports for bundles. During high-demand periods, this minimum tip might not be sufficient to successfully navigate the auction, so it’s crucial to set both a priority fee and an additional Jito tip to optimize your transaction's chances. Please see [Tip Amounts](#tip-amount)
 
-For cost efficiency, you can enable revert protection by setting the query parameter bundleOnly=true. With this setting, the transaction is sent exclusively as a single transaction bundle.
+For cost efficiency, you can enable revert protection by setting the query parameter bundleOnly=true. With this setting, the transaction is sent exclusively as a single transaction bundle. If that bundle is refused when you send it, for example because its tip is too low, you get an error instead of a signature.
 
 Additionally, this method always sets skip_preflight=true, which means the transaction won't be simulated in the RPC before being sent to the leader.
 
@@ -168,7 +168,7 @@ Below is the documentation to see the available JSON-RPC endpoints for bundles.
 
 #### sendBundle
 
-Submits a bundled list of signed transactions to the cluster for processing. The transactions are atomically processed in order, meaning if any transaction fails, the entire bundle is rejected (all or nothing). This method relays the bundle created by clients to the leader without any modifications. If the bundle is set to expire after the next Jito-Solana leader, this method immediately returns a success response with a `bundle_id`, indicating the bundle has been received. This does not guarantee the bundle will be processed or land on-chain. To check the bundle status, use `getBundleStatuses` with the `bundle_id`.
+Submits a bundled list of signed transactions to the cluster for processing. The transactions are atomically processed in order, meaning if any transaction fails, the entire bundle is rejected (all or nothing). This method relays the bundle created by clients to the leader without any modifications. If the bundle is set to expire after the next Jito-Solana leader, this method immediately returns a success response with a `bundle_id`, indicating the bundle has been received. This does not guarantee the bundle will be processed or land on-chain. To follow the bundle, see [Check a bundle's status](#check-bundle-status).
 
 A tip is necessary for the bundle to be considered. The tip can be any instruction, top-level or CPI, that transfers SOL to one of the 8 tip accounts. Clients should ensure they have sufficient balance and state assertions allowing the tip to go through conditionally, especially if tipping as a separate transaction. If the tip is too low, the bundle might not be selected during the auction. Use `getTipAccounts` to retrieve the tip accounts. Ideally, select one of the accounts at random to reduce contention.
 
@@ -240,11 +240,23 @@ curl https://mainnet.block-engine.jito.wtf:443/api/v1/bundles -X POST -H "Conten
 }
 ```
 
+(check-bundle-status)=
+#### Check a bundle's status
+
+| You want to | Use |
+|-------------|-----|
+| Follow a bundle you just sent | [`getInflightBundleStatuses`](#getinflightbundlestatuses) |
+| Get the slot and signatures of a landed bundle | [`getBundleStatuses`](#getbundlestatuses) |
+| Get results pushed to you, with rejection reasons | [gRPC bundle results](#grpc-bundle-results) |
+
+Send status requests to the same regional URL you sent the bundle to.
+
 #### getBundleStatuses
 
-Returns the status of submitted bundle(s). This function operates similarly to the Solana RPC method `getSignatureStatuses`. If a `bundle_id` is not found or has not landed, it returns `null`. If found and processed, it returns context information including the slot at which the request was made and results with the `bundle_id(s)` and the transactions along with their slot and confirmation status.
+Returns the slot, transactions and confirmation status of bundles that have landed. Each entry in `value` matches the bundle ID at the same position in your request. An entry is `null` if the bundle has not landed or its ID is unknown.
 
-We use `getSignatureStatuses` with the default value of `searchTransactionHistory` set to `false` to check transaction statuses on-chain. This means the RPC call will search only its recent history, including all recent slots plus up to `MAX_RECENT_BLOCKHASHES` rooted slots for the transactions. Currently, `MAX_RECENT_BLOCKHASHES` is 300.
+- A bundle appears once all of its transactions are in the same slot without errors. It can read `processed` first, so wait for `confirmed` or `finalized` before you treat it as final.
+- Landed bundles stay available for about 8 minutes, whichever region you sent them to. After that, look up the transaction signatures on your own RPC.
 
 ##### Request
 
@@ -273,8 +285,8 @@ curl https://mainnet.block-engine.jito.wtf/api/v1/getBundleStatuses -X POST -H "
 
 | Field    | Type   | Description                                                            |
 |----------|--------|------------------------------------------------------------------------|
-| `null`   | null   | If the bundle is not found.                                            |
-| `object` | object | If the bundle is found, an array of objects with the following fields: |
+| `null`   | null   | If the bundle has not landed, or its ID is unknown.                    |
+| `object` | object | If the bundle has landed, an object with the following fields:         |
 
 ###### Object Fields
 
@@ -287,11 +299,11 @@ curl https://mainnet.block-engine.jito.wtf/api/v1/getBundleStatuses -X POST -H "
 - **slot**: `u64`  
   - The slot this bundle was processed in.
 
-- **confirmationStatus**: `string`  
+- **confirmation_status**: `string`  
   - The bundle transaction's cluster confirmation status; either `processed`, `confirmed`, or `finalized`. See Commitment for more on optimistic confirmation.
 
 - **err**: `object`  
-  - This will show any retryable or non-retryable error encountered when getting the bundle status. If retryable, please query again.
+  - `{"Ok": null}` if the lookup worked. `{"Err": {"Retryable": "..."}}` means we could not check the bundle in time, so query again. It does not mean the bundle failed.
 
 ##### Response Example
 
@@ -373,12 +385,27 @@ curl https://mainnet.block-engine.jito.wtf/api/v1/getTipAccounts -X POST -H "Con
 
 #### getInflightBundleStatuses
 
-Returns the status of submitted bundles within the last five minutes, allowing up to five bundle IDs per request. 
+Returns the current status of recently submitted bundles, up to five bundle IDs per request.
 
-- **Failed**: Indicates that all regions have marked the bundle as failed, and it has not been forwarded.
-- **Pending**: Indicates the bundle has not failed, landed, or been deemed invalid.
-- **Landed**: Signifies the bundle has successfully landed on-chain, verified through RPC or the `bundles_landed` table.
-- **Invalid**: Means the bundle is no longer in the system.
+| Status    | What it means | What to do |
+|-----------|---------------|------------|
+| `Pending` | We have the bundle, and it can still land or we are still checking. A bundle that failed simulation also reads `Pending`, because it can pass a later attempt. | Keep polling. |
+| `Landed`  | Every transaction is confirmed in the same slot, without errors. `landed_slot` is set. | Done. |
+| `Failed`  | The bundle expired without landing, or only some of its transactions landed. | Look up your transaction signatures before you rebuild and resend, so that you never execute twice. |
+| `Invalid` | We have no record of this ID. **This does not mean the bundle failed.** | See [below](#invalid-status). |
+
+A bundle that never lands usually reads `Pending` for the first 2 to 3 minutes, then `Failed`, then `Invalid` after about 5 minutes. We wait before reporting `Failed` because a bundle can still land until its blockhash expires. These are typical times, not guarantees.
+
+The status does not say why a bundle failed.
+
+(invalid-status)=
+##### Why a bundle reads `Invalid`
+
+- **The ID is wrong.** Use the ID that `sendBundle` returned, or the `x-bundle-id` header from `sendTransaction`.
+- **It is too old.** We keep bundles that have not landed for about 5 minutes after you send them, and landed bundles for about 8 minutes. A bundle that landed 10 minutes ago reads `Invalid`.
+- **You asked a different region.** If you send without an authentication key, ask the same regional URL you sent to. Other regions may not know the bundle.
+
+If you see `Invalid` and need a definite answer, look up the transaction signatures on your own RPC.
 
 ##### Request
 
@@ -409,10 +436,9 @@ curl https://mainnet.block-engine.jito.wtf/api/v1/getInflightBundleStatuses -X P
 
 ##### Response
 
-| Field    | Type   | Description                                                            |
-|----------|--------|------------------------------------------------------------------------|
-| `null`   | null   | If the bundle(s) is not found.                                         |
-| `object` | object | If the bundle is found, an array of objects with the following fields: |
+| Field    | Type   | Description                                                                 |
+|----------|--------|-----------------------------------------------------------------------------|
+| `object` | object | One object for each bundle ID, in request order, with the following fields: |
 
 ###### Object Fields
 
@@ -420,13 +446,10 @@ curl https://mainnet.block-engine.jito.wtf/api/v1/getInflightBundleStatuses -X P
   - Bundle ID
 
 - **status**: `string`  
-  - `Invalid`: Bundle ID not in our system (5 minute look back).
-  - `Pending`: Not failed, not landed, not invalid.
-  - `Failed`: All regions that have received the bundle have marked it as failed and it hasn't been forwarded.
-  - `Landed`: Landed on-chain (determined using RPC or `bundles_landed` table).
+  - `Pending`, `Landed`, `Failed` or `Invalid`, as described above.
 
 - **landed_slot**: `u64`  
-  - The slot this bundle landed in, otherwise `null` if it is `Invalid`.
+  - The slot this bundle landed in, or `null` if the status is not `Landed`.
 
 ##### Response Example
 
@@ -440,17 +463,17 @@ curl https://mainnet.block-engine.jito.wtf/api/v1/getInflightBundleStatuses -X P
     "value": [
       {
         "bundle_id": "b31e5fae4923f345218403ac1ab242b46a72d4f2a38d131f474255ae88f1ec9a",
-        "status": "Invalid",
-        "landed_slot": null
+        "status": "Landed",
+        "landed_slot": 280998871
       },
       {
         "bundle_id": "e3c4d7933cf3210489b17307a14afbab2e4ae3c67c9e7157156f191f047aa6e8",
-        "status": "Invalid",
+        "status": "Pending",
         "landed_slot": null
       },
       {
         "bundle_id": "a7abecabd9a165bc73fd92c809da4dc25474e1227e61339f02b35ce91c9965e2",
-        "status": "Invalid",
+        "status": "Failed",
         "landed_slot": null
       },
       {
@@ -468,6 +491,20 @@ curl https://mainnet.block-engine.jito.wtf/api/v1/getInflightBundleStatuses -X P
   "id": 1
 }
 ```
+
+(grpc-bundle-results)=
+#### Bundle results over gRPC
+
+If you send bundles over gRPC, `SubscribeBundleResults` streams results to you, so you do not need to poll. The messages are defined in [mev-protos](https://github.com/jito-labs/mev-protos/blob/master/bundle.proto).
+
+| Result      | What it means |
+|-------------|---------------|
+| `Accepted`  | The bundle was sent to a validator. It has not landed yet. Not every bundle that lands gets this result. |
+| `Processed` | Every transaction landed in one slot, at `processed` commitment. Confirm it before you treat it as final. |
+| `Rejected`  | The bundle failed simulation or lost an auction, or this region never sent it to a validator before it expired or partly landed. It carries the reason. |
+| `Dropped`   | This region sent the bundle to a validator, but it then expired or only partly landed. |
+
+`Rejected` can follow `Accepted`. In rare cases `Processed` follows `Rejected`; trust `Processed`.
 
 ## Getting Started
 
@@ -673,9 +710,13 @@ The minimum tips is 1000 lamports
 
 If this is your first time using bundles, please ensure you transaction are valid through `simulateTransaction`, and Jito-Solana RPC should support `simulateBundle` to verify bundles.
 
-If you have the `bundleID`, you can look over [Jito explorer](https://explorer.jito.wtf/), otherwise you can see basic inflight knowledge **within the last 5 minutes** through `getInflightBundleStatuses`.
+If you have the bundle ID, poll `getInflightBundleStatuses` on the same regional URL you sent to. See [Check a bundle's status](#check-bundle-status) for what each status means. You can also look up landed bundles in the [Jito explorer](https://explorer.jito.wtf/).
 
 The minimum tip is 1000 lamports, but if you're targeting a highly competitive MEV opportunity, you'll need to be strategic with your tip. Consider adjusting your tip amount, based on the [current pricing](#get-tip-information) of tips in the system, and also take into account the latency to each component you're interacting with to maximize your chances of success.
+
+**Q: My bundle was accepted, but reads `Invalid`. Did it fail?**
+
+Not necessarily. `Invalid` means we have no record of the ID. See [why a bundle reads `Invalid`](#invalid-status).
 
 ### Failed Transactions
 **Q: Why is my transaction/bundle failing, but lands on explorers?**
